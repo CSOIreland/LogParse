@@ -7,7 +7,6 @@ import (
 	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -21,9 +20,6 @@ type Result struct {
 	Error         string
 	Frequency     int
 }
-
-var lineBreakRegExp = regexp.MustCompile(`\r\n`)
-var results []Result = []Result{}
 
 func main() {
 	var directory = os.Args[1]
@@ -48,15 +44,17 @@ func main() {
 
 	// Sort in ascending order
 	sort.Slice(fileInfos, func(i, j int) bool {
-		return fileInfos[i].ModTime().After(fileInfos[j].ModTime())
+		return fileInfos[i].ModTime().Before(fileInfos[j].ModTime())
 	})
-	var errors = make(map[string]string)
+	counts := make(map[string]*Result)
+	total := 0
 	for _, fileInfo := range fileInfos {
-		readFile(directory+string(os.PathSeparator)+fileInfo.Name(), errors)
+		total += readFile(directory+string(os.PathSeparator)+fileInfo.Name(), counts)
 	}
-	fmt.Println(fmt.Sprintf("Number of errors: %d", len(errors)))
-	for k, v := range errors {
-		parse(errors, k, v)
+	fmt.Printf("Number of errors: %d\n", total)
+	results := make([]Result, 0, len(counts))
+	for _, result := range counts {
+		results = append(results, *result)
 	}
 
 	// Sort Results by frequency
@@ -73,62 +71,37 @@ func main() {
 	fmt.Println(fmt.Sprintf("Output Filename is %s", wd+string(os.PathSeparator)+outputFileName))
 }
 
-func readFile(name string, errors map[string]string) {
+func readFile(name string, counts map[string]*Result) int {
 	fileContents, err := os.ReadFile(name)
 	if err != nil {
 		log.Fatalln(err)
 	}
-
-	fileLines := lineBreakRegExp.Split(string(fileContents), -1)
-
-	fmt.Println(fmt.Sprintf("Filename is %s", name))
-	var s strings.Builder
-	for i, line := range fileLines {
-		if strings.Contains(line, "ERROR") || strings.Contains(line, "FATAL") {
-			s.WriteString(fmt.Sprintf("%s", line))
-			errors[name+"$"+strconv.Itoa(i+1)] = s.String()
-			s.Reset()
+	fmt.Printf("Filename is %s\n", name)
+	total := 0
+	for i, line := range strings.Split(string(fileContents), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if !strings.Contains(line, "ERROR") && !strings.Contains(line, "FATAL") {
+			continue
 		}
-	}
-}
-
-func parse(errors map[string]string, k string, v string) {
-	var logFile = strings.Split(k, "$")[0]
-	var lineNumber, _ = strconv.Atoi(strings.Split(k, "$")[1])
-	var time = parseTime(v)
-	var origin = parseOrigin(v)
-	var correlationId = parseCorrelationId(v)
-	var error = parseError(v)
-	var frequency = 0
-
-	if len(errors) == 1 {
-		frequency = 1
-	} else {
-		for key, value := range errors {
-			var test = strings.Split(value, "] ")[1]
-
-			// Compare the first 50 characters of error and test and if they are the same, assume that the errors
-			// refer to the same issue
-			if len(error) < 50 || len(test) < 50 {
-				continue
-			}
-			if error[:50] == test[:50] {
-				frequency++
-				delete(errors, key)
+		total++
+		message := parseError(line)
+		key := message
+		if key == "" {
+			key = line
+		}
+		if len(key) > 50 {
+			key = key[:50]
+		}
+		if counts[key] == nil {
+			counts[key] = &Result{
+				LogFile: name, LineNumber: i + 1, Error: message,
+				Time: parseTime(line), Origin: parseOrigin(line),
+				CorrelationId: parseCorrelationId(line),
 			}
 		}
+		counts[key].Frequency++
 	}
-
-	var result = Result{
-		LogFile:       logFile,
-		LineNumber:    lineNumber,
-		Time:          time,
-		Origin:        origin,
-		CorrelationId: correlationId,
-		Error:         error,
-		Frequency:     frequency,
-	}
-	results = append(results, result)
+	return total
 }
 
 func parseTime(error string) string {
